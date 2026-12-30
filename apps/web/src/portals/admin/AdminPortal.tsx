@@ -1,130 +1,28 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AuthUser, PaginatedResponse } from '@tfa/shared';
 import { apiFetch } from '../../lib/api';
+import { BrandLogo } from '../../components/BrandLogo';
+import { CalendarPage, type SessionItem, type SchoolItem, type ClassItem, type LessonItem, type TeacherItem } from './pages/CalendarPage';
+import { PayrollPage, type PayrollRule } from './pages/PayrollPage';
+import { StoragePage } from './pages/StoragePage';
+import { DirectoryPage } from './pages/DirectoryPage';
 
-type AdminTab = 'schedule' | 'schools' | 'teachers' | 'rules';
-
-interface SchoolItem {
-  _id: string;
-  name: string;
-  address: string;
-  latitude: number;
-  longitude: number;
-  gpsRadiusMeters: number;
-  contactName?: string;
-}
-
-interface ClassItem {
-  _id: string;
-  name: string;
-  defaultRobotKitCount: number;
-  defaultIpadCount: number;
-  school: { _id: string; name: string } | null;
-}
-
-interface LessonItem {
-  _id: string;
-  subjectCode: string;
-  levelName: string;
-  lessonNo: number;
-  title: string;
-}
-
-interface TeacherItem {
-  _id: string;
-  fullName: string;
-  phone: string;
-  role: 'LEAD' | 'TA';
-  teacherProfile?: {
-    status: string;
-    shadowingCompleted: boolean;
-    mockTeachCompleted: boolean;
-    homeArea?: string;
-  };
-}
-
-interface SessionItem {
-  _id: string;
-  startTime: string;
-  endTime: string;
-  status: string;
-  school: { _id: string; name: string } | null;
-  classRoom: { _id: string; name: string } | null;
-  lesson: { title: string; subjectCode: string } | null;
-  pendingLeave: {
-    _id: string;
-    teacherId: string;
-    reason: string;
-    hoursBeforeSession: number;
-  } | null;
-  assignments: {
-    teacherId: string;
-    role: 'LEAD' | 'TA' | 'STANDBY';
-    isSubstitute: boolean;
-    appliedBaseRateVnd: number;
-    teacher: { fullName: string; phone: string } | null;
-  }[];
-}
-
-interface SubstituteCandidate {
-  teacherId: string;
-  fullName: string;
-  phone: string;
-  role: string;
-  homeArea: string | null;
-  distanceKm: number | null;
-  score: number;
-  reasons: string[];
-}
-
-interface PayrollRule {
-  leadBaseRateVnd: number;
-  taBaseRateVnd: number;
-  standbyAllowanceVnd: number;
-  lateThresholdMinutes: number;
-  latePenaltyMode: 'FIXED_AMOUNT' | 'PERCENT_OF_SHIFT';
-  latePenaltyValue: number;
-  absentPenaltyMode: 'FIXED_AMOUNT' | 'PERCENT_OF_SHIFT';
-  absentPenaltyValue: number;
-}
-
-function formatDateTime(iso: string) {
-  const d = new Date(iso);
-  return d.toLocaleString('vi-VN', {
-    weekday: 'short',
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
+type AdminNav = 'calendar' | 'directory' | 'storage' | 'payroll';
 
 export default function AdminPortal({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
-  const [tab, setTab] = useState<AdminTab>('schedule');
+  const [nav, setNav] = useState<AdminNav>('calendar');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [schools, setSchools] = useState<SchoolItem[]>([]);
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [lessons, setLessons] = useState<LessonItem[]>([]);
   const [teachers, setTeachers] = useState<TeacherItem[]>([]);
   const [rule, setRule] = useState<PayrollRule | null>(null);
-  const [notice, setNotice] = useState('');
-
-  // Đề xuất dạy thay
-  const [selectedSession, setSelectedSession] = useState<SessionItem | null>(null);
-  const [candidates, setCandidates] = useState<SubstituteCandidate[]>([]);
-  const [loadingSub, setLoadingSub] = useState(false);
-
-  // Form tạo ca dạy mới
-  const [showNewSession, setShowNewSession] = useState(false);
-  const [newClassId, setNewClassId] = useState('');
-  const [newLessonId, setNewLessonId] = useState('');
-  const [newStartTime, setNewStartTime] = useState('');
-  const [newLeadId, setNewLeadId] = useState('');
-  const [newTaId, setNewTaId] = useState('');
+  const [toast, setToast] = useState('');
 
   async function loadAll() {
     const [sesRes, schRes, clsRes, lesRes, teaRes, ruleRes] = await Promise.all([
-      apiFetch<PaginatedResponse<SessionItem>>('/sessions?limit=30'),
+      apiFetch<PaginatedResponse<SessionItem>>('/sessions?limit=40'),
       apiFetch<PaginatedResponse<SchoolItem>>('/schools?limit=50'),
       apiFetch<PaginatedResponse<ClassItem>>('/schools/classes?limit=50'),
       apiFetch<PaginatedResponse<LessonItem>>('/schools/lessons?limit=50'),
@@ -137,549 +35,169 @@ export default function AdminPortal({ user, onLogout }: { user: AuthUser; onLogo
     setLessons(lesRes.items);
     setTeachers(teaRes.items);
     setRule(ruleRes);
-
-    const pending = sesRes.items.find((s) => s.pendingLeave);
-    if (pending) {
-      void openSuggestions(pending);
-    }
   }
 
   useEffect(() => {
     void loadAll();
   }, []);
 
-  async function openSuggestions(session: SessionItem) {
-    setSelectedSession(session);
-    setLoadingSub(true);
-    try {
-      const leavingAssignment = session.assignments.find(
-        (a) => a.teacherId === session.pendingLeave?.teacherId,
-      );
-      const role = leavingAssignment?.role === 'TA' ? 'TA' : 'LEAD';
-      const data = await apiFetch<{ candidates: SubstituteCandidate[] }>(
-        `/sessions/${session._id}/suggest-substitutes?role=${role}`,
-      );
-      setCandidates(data.candidates);
-    } finally {
-      setLoadingSub(false);
-    }
+  function notify(msg: string) {
+    setToast(msg);
+    window.setTimeout(() => setToast(''), 4500);
   }
 
-  async function confirmSubstitute(candidate: SubstituteCandidate) {
-    if (!selectedSession?.pendingLeave) return;
-    const leavingAssignment = selectedSession.assignments.find(
-      (a) => a.teacherId === selectedSession.pendingLeave?.teacherId,
-    );
-    const role = leavingAssignment?.role === 'TA' ? 'TA' : 'LEAD';
+  const pendingLeaves = sessions.filter((s) => s.pendingLeave).length;
 
-    await apiFetch(`/sessions/${selectedSession._id}/assign-substitute`, {
-      method: 'POST',
-      body: JSON.stringify({
-        leaveRequestId: selectedSession.pendingLeave._id,
-        substituteTeacherId: candidate.teacherId,
-        role,
-      }),
-    });
-    setNotice(`Đã phân công ${candidate.fullName} dạy thay thành công.`);
-    setSelectedSession(null);
-    setCandidates([]);
-    await loadAll();
-  }
-
-  async function createSession(e: FormEvent) {
-    e.preventDefault();
-    const assignments = [];
-    if (newLeadId) assignments.push({ teacherId: newLeadId, role: 'LEAD' });
-    if (newTaId) assignments.push({ teacherId: newTaId, role: 'TA' });
-
-    try {
-      await apiFetch('/sessions', {
-        method: 'POST',
-        body: JSON.stringify({
-          classRoomId: newClassId,
-          lessonId: newLessonId || undefined,
-          startTime: new Date(newStartTime).toISOString(),
-          assignments,
-        }),
-      });
-      setShowNewSession(false);
-      setNotice('Đã tạo ca dạy 90 phút và lưu snapshot mức lương.');
-      await loadAll();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Tạo ca dạy thất bại');
-    }
-  }
-
-  async function approveTeacherActive(teacherId: string) {
-    await apiFetch(`/teachers/${teacherId}/lifecycle`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        status: 'ACTIVE',
-        shadowingCompleted: true,
-        mockTeachCompleted: true,
-      }),
-    });
-    setNotice('Đã chuyển giáo viên sang trạng thái Chính thức (đủ điều kiện xếp lớp).');
-    await loadAll();
-  }
-
-  async function saveRules() {
-    if (!rule) return;
-    const updated = await apiFetch<PayrollRule>('/payroll-rules', {
-      method: 'PUT',
-      body: JSON.stringify({
-        leadBaseRateVnd: Number(rule.leadBaseRateVnd),
-        taBaseRateVnd: Number(rule.taBaseRateVnd),
-        standbyAllowanceVnd: Number(rule.standbyAllowanceVnd),
-        lateThresholdMinutes: Number(rule.lateThresholdMinutes),
-        latePenaltyMode: rule.latePenaltyMode,
-        latePenaltyValue: Number(rule.latePenaltyValue),
-      }),
-    });
-    setRule(updated);
-    setNotice('Đã lưu quy tắc lương/phạt mới (chỉ áp dụng cho ca mới).');
-  }
-
-  const pendingLeaveCount = sessions.filter((s) => s.pendingLeave).length;
-  const activeTeachers = teachers.filter((t) => t.teacherProfile?.status === 'ACTIVE');
+  const navItems: { id: AdminNav; label: string; icon: string; badge?: number }[] = [
+    { id: 'calendar', label: 'Lịch & Xếp lớp', icon: 'calendar_month', badge: pendingLeaves },
+    { id: 'directory', label: 'Trường & Giáo viên', icon: 'school' },
+    { id: 'storage', label: 'Lưu trữ & Thiết bị', icon: 'perm_media' },
+    { id: 'payroll', label: 'Bảng công & Lương', icon: 'payments' },
+  ];
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-title">TFA Robotics</div>
-          <div className="brand-sub">Chi nhánh Bình Dương</div>
+    <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
+      {/* Sidebar Desktop */}
+      <aside className="hidden lg:flex lg:flex-col w-[240px] bg-white border-r border-[#E2E8F0] shrink-0">
+        <div className="px-5 py-5 border-b border-[#E2E8F0] flex items-center gap-3">
+          <BrandLogo size={36} />
+          <div className="min-w-0">
+            <div className="text-[16px] font-bold leading-tight truncate">TFA Robotics</div>
+            <div className="text-[12px] text-[#475569] truncate">TFA Bình Dương</div>
+          </div>
         </div>
 
-        <button
-          className={`nav-btn ${tab === 'schedule' ? 'active' : ''}`}
-          onClick={() => setTab('schedule')}
-        >
-          <span>Xếp lớp & Dạy thay</span>
-          {pendingLeaveCount > 0 && <span className="badge badge-amber num">{pendingLeaveCount}</span>}
-        </button>
-        <button
-          className={`nav-btn ${tab === 'schools' ? 'active' : ''}`}
-          onClick={() => setTab('schools')}
-        >
-          <span>Trường & Lớp học</span>
-        </button>
-        <button
-          className={`nav-btn ${tab === 'teachers' ? 'active' : ''}`}
-          onClick={() => setTab('teachers')}
-        >
-          <span>Giáo viên ({teachers.length})</span>
-        </button>
-        <button
-          className={`nav-btn ${tab === 'rules' ? 'active' : ''}`}
-          onClick={() => setTab('rules')}
-        >
-          <span>Cài đặt Lương & Phạt</span>
-        </button>
+        <nav className="flex-1 p-3 flex flex-col gap-1">
+          {navItems.map((item) => {
+            const active = nav === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setNav(item.id)}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#F0FDFA] text-[#0F766E] font-semibold'
+                    : 'text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <span className="material-symbols-outlined text-[20px]">{item.icon}</span>
+                  <span>{item.label}</span>
+                </span>
+                {item.badge ? (
+                  <span className="px-2 py-0.5 text-[12px] font-semibold rounded-full bg-[#FFFBEB] text-[#B45309] tabular-nums">
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-[#E2E8F0]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold truncate">{user.fullName}</div>
+              <div className="text-[12px] text-[#64748B]">Quản trị viên</div>
+            </div>
+            <button
+              onClick={onLogout}
+              title="Đăng xuất"
+              className="p-2 rounded-lg text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[20px]">logout</span>
+            </button>
+          </div>
+        </div>
       </aside>
 
-      <div className="main-area">
-        <header className="topbar">
-          <div>
-            <strong>{user.fullName}</strong> · <span style={{ color: 'var(--muted)' }}>Quản trị viên</span>
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Mobile Top Bar */}
+        <header className="lg:hidden bg-white border-b border-[#E2E8F0] px-4 py-3 flex items-center justify-between sticky top-0 z-20">
+          <div className="flex items-center gap-2.5">
+            <BrandLogo size={32} />
+            <span className="font-bold text-[15px]">TFA Robotics</span>
           </div>
-          <button className="btn btn-outline" onClick={onLogout}>
-            Đăng xuất
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="p-2 rounded-lg border border-[#E2E8F0] text-[#0F172A]"
+              aria-label="Mở menu"
+            >
+              <span className="material-symbols-outlined text-[20px]">
+                {mobileMenuOpen ? 'close' : 'menu'}
+              </span>
+            </button>
+            <button
+              onClick={onLogout}
+              className="p-2 rounded-lg border border-[#E2E8F0] text-[#475569]"
+              aria-label="Đăng xuất"
+            >
+              <span className="material-symbols-outlined text-[20px]">logout</span>
+            </button>
+          </div>
         </header>
 
-        <main className="page-content">
-          {notice && <div className="info-banner">{notice}</div>}
-
-          {tab === 'schedule' && (
-            <>
-              <div className="section-head">
-                <h2>Xếp lớp (Field lớp) & Điều phối Dạy thay</h2>
-                <button className="btn btn-primary" onClick={() => setShowNewSession((v) => !v)}>
-                  {showNewSession ? 'Đóng form' : '+ Tạo ca dạy 90 phút'}
-                </button>
-              </div>
-
-              {showNewSession && (
-                <form className="card" style={{ marginBottom: 20 }} onSubmit={createSession}>
-                  <h3 style={{ marginTop: 0 }}>Tạo ca dạy mới</h3>
-                  <div className="grid-2">
-                    <div className="field">
-                      <label>Lớp học</label>
-                      <select
-                        className="input"
-                        value={newClassId}
-                        onChange={(e) => setNewClassId(e.target.value)}
-                        required
-                      >
-                        <option value="">-- Chọn lớp --</option>
-                        {classes.map((c) => (
-                          <option key={c._id} value={c._id}>
-                            {c.school?.name} · {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>Giáo trình / Mô hình</label>
-                      <select
-                        className="input"
-                        value={newLessonId}
-                        onChange={(e) => setNewLessonId(e.target.value)}
-                      >
-                        <option value="">-- Chọn bài học --</option>
-                        {lessons.map((l) => (
-                          <option key={l._id} value={l._id}>
-                            {l.subjectCode} {l.levelName} · {l.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>Giờ bắt đầu (tự tính 90 phút)</label>
-                      <input
-                        className="input num"
-                        type="datetime-local"
-                        value={newStartTime}
-                        onChange={(e) => setNewStartTime(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Giáo viên Lead (chỉ GV Chính thức)</label>
-                      <select
-                        className="input"
-                        value={newLeadId}
-                        onChange={(e) => setNewLeadId(e.target.value)}
-                        required
-                      >
-                        <option value="">-- Chọn Lead --</option>
-                        {activeTeachers
-                          .filter((t) => t.role === 'LEAD')
-                          .map((t) => (
-                            <option key={t._id} value={t._id}>
-                              {t.fullName}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>Trợ giảng TA (tùy chọn)</label>
-                      <select
-                        className="input"
-                        value={newTaId}
-                        onChange={(e) => setNewTaId(e.target.value)}
-                      >
-                        <option value="">-- Chọn TA --</option>
-                        {activeTeachers.map((t) => (
-                          <option key={t._id} value={t._id}>
-                            {t.fullName} ({t.role})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <button className="btn btn-primary" type="submit">
-                    Lưu lịch & Chốt phân công
-                  </button>
-                </form>
-              )}
-
-              <div className="split-layout">
-                <div>
-                  {sessions.map((s) => (
-                    <div
-                      key={s._id}
-                      className={`session-card ${s.pendingLeave ? 'has-leave' : ''}`}
-                    >
-                      <div className="section-head" style={{ marginBottom: 8 }}>
-                        <div>
-                          <strong>
-                            {s.school?.name} · {s.classRoom?.name}
-                          </strong>
-                          <div className="num" style={{ fontSize: 13, color: 'var(--muted)' }}>
-                            {formatDateTime(s.startTime)} (90 phút)
-                            {s.lesson ? ` · ${s.lesson.title}` : ''}
-                          </div>
-                        </div>
-                        {s.pendingLeave ? (
-                          <span className="badge badge-amber">Cần dạy thay</span>
-                        ) : (
-                          <span className="badge badge-green">Đủ GV</span>
-                        )}
-                      </div>
-
-                      <div className="tag-list">
-                        {s.assignments.map((a) => (
-                          <span key={a.teacherId} className="badge badge-slate">
-                            {a.role}: {a.teacher?.fullName ?? 'GV'}
-                            {a.isSubstitute ? ' (Dạy thay)' : ''}
-                          </span>
-                        ))}
-                      </div>
-
-                      {s.pendingLeave && (
-                        <div
-                          style={{
-                            marginTop: 12,
-                            paddingTop: 10,
-                            borderTop: '1px solid #fde68a',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <div style={{ fontSize: 13, color: 'var(--amber-text)' }}>
-                            Xin nghỉ ({s.pendingLeave.hoursBeforeSession}h trước giờ):{' '}
-                            {s.pendingLeave.reason}
-                          </div>
-                          <button className="btn btn-primary" onClick={() => openSuggestions(s)}>
-                            Xem đề xuất dạy thay
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="card">
-                  <h3 style={{ marginTop: 0, fontSize: 16 }}>Đề xuất người dạy thay (Rule-based)</h3>
-                  {!selectedSession ? (
-                    <p style={{ color: 'var(--muted)', fontSize: 14 }}>
-                      Chọn một ca đang cần dạy thay bên trái để xem danh sách giáo viên trống lịch
-                      phù hợp nhất.
-                    </p>
-                  ) : loadingSub ? (
-                    <p style={{ color: 'var(--muted)' }}>Đang lọc lịch trống...</p>
-                  ) : candidates.length === 0 ? (
-                    <p style={{ color: 'var(--muted)' }}>Không có giáo viên nào trống lịch khung giờ này.</p>
-                  ) : (
-                    <div>
-                      <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 0 }}>
-                        Ca: <strong>{selectedSession.school?.name}</strong> ·{' '}
-                        {formatDateTime(selectedSession.startTime)}
-                      </p>
-                      {candidates.map((c) => (
-                        <div
-                          key={c.teacherId}
-                          style={{
-                            border: '1px solid var(--border)',
-                            borderRadius: 10,
-                            padding: 12,
-                            marginBottom: 10,
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <div>
-                              <strong>{c.fullName}</strong>{' '}
-                              <span className="badge badge-slate">{c.role}</span>
-                            </div>
-                            <span className="badge badge-teal num">{c.score} điểm</span>
-                          </div>
-                          <div className="tag-list">
-                            {c.reasons.map((r) => (
-                              <span key={r} className="badge badge-green">
-                                {r}
-                              </span>
-                            ))}
-                          </div>
-                          {selectedSession.pendingLeave && (
-                            <button
-                              className="btn btn-primary"
-                              style={{ marginTop: 10, width: '100%' }}
-                              onClick={() => confirmSubstitute(c)}
-                            >
-                              Chốt {c.fullName} dạy thay
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-
-          {tab === 'schools' && (
-            <div className="card">
-              <div className="section-head">
-                <h2>Trường mẫu giáo & Lớp học</h2>
-              </div>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Trường mẫu giáo</th>
-                      <th>Địa chỉ</th>
-                      <th>Tọa độ GPS & Bán kính</th>
-                      <th>Liên hệ</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {schools.map((sc) => (
-                      <tr key={sc._id}>
-                        <td>
-                          <strong>{sc.name}</strong>
-                        </td>
-                        <td>{sc.address}</td>
-                        <td className="num">
-                          {sc.latitude}, {sc.longitude} ({sc.gpsRadiusMeters}m)
-                        </td>
-                        <td>{sc.contactName ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {tab === 'teachers' && (
-            <div className="card">
-              <div className="section-head">
-                <h2>Danh sách Giáo viên & Trạng thái đào tạo (Điều 6)</h2>
-              </div>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Họ tên</th>
-                      <th>Vai trò</th>
-                      <th>Khu vực</th>
-                      <th>Đào tạo</th>
-                      <th>Trạng thái</th>
-                      <th>Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {teachers.map((t) => {
-                      const isActive = t.teacherProfile?.status === 'ACTIVE';
-                      return (
-                        <tr key={t._id}>
-                          <td>
-                            <strong>{t.fullName}</strong>
-                            <div className="num" style={{ fontSize: 13, color: 'var(--muted)' }}>
-                              {t.phone}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="badge badge-slate">{t.role}</span>
-                          </td>
-                          <td>{t.teacherProfile?.homeArea ?? '—'}</td>
-                          <td style={{ fontSize: 13 }}>
-                            Shadowing: {t.teacherProfile?.shadowingCompleted ? 'Đạt' : 'Chưa'} ·
-                            Mock: {t.teacherProfile?.mockTeachCompleted ? 'Đạt' : 'Chưa'}
-                          </td>
-                          <td>
-                            <span className={`badge ${isActive ? 'badge-green' : 'badge-amber'}`}>
-                              {isActive ? 'Chính thức' : t.teacherProfile?.status ?? 'Thử việc'}
-                            </span>
-                          </td>
-                          <td>
-                            {!isActive && (
-                              <button
-                                className="btn btn-outline"
-                                onClick={() => approveTeacherActive(t._id)}
-                              >
-                                Duyệt Chính thức
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {tab === 'rules' && rule && (
-            <div className="card">
-              <div className="section-head">
-                <h2>Cấu hình Lương & Phạt động</h2>
-              </div>
-              <div className="grid-2">
-                <div className="field">
-                  <label>Lương Lead / ca 90 phút (đ)</label>
-                  <input
-                    className="input num"
-                    type="number"
-                    value={rule.leadBaseRateVnd}
-                    onChange={(e) => setRule({ ...rule, leadBaseRateVnd: Number(e.target.value) })}
-                  />
-                </div>
-                <div className="field">
-                  <label>Lương TA / ca 90 phút (đ)</label>
-                  <input
-                    className="input num"
-                    type="number"
-                    value={rule.taBaseRateVnd}
-                    onChange={(e) => setRule({ ...rule, taBaseRateVnd: Number(e.target.value) })}
-                  />
-                </div>
-                <div className="field">
-                  <label>Phụ cấp Standby / ca (đ)</label>
-                  <input
-                    className="input num"
-                    type="number"
-                    value={rule.standbyAllowanceVnd}
-                    onChange={(e) =>
-                      setRule({ ...rule, standbyAllowanceVnd: Number(e.target.value) })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label>Ngưỡng tính đi muộn (phút)</label>
-                  <input
-                    className="input num"
-                    type="number"
-                    value={rule.lateThresholdMinutes}
-                    onChange={(e) =>
-                      setRule({ ...rule, lateThresholdMinutes: Number(e.target.value) })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label>Kiểu phạt đi muộn</label>
-                  <select
-                    className="input"
-                    value={rule.latePenaltyMode}
-                    onChange={(e) =>
-                      setRule({
-                        ...rule,
-                        latePenaltyMode: e.target.value as PayrollRule['latePenaltyMode'],
-                      })
-                    }
-                  >
-                    <option value="FIXED_AMOUNT">Số tiền cố định (đ)</option>
-                    <option value="PERCENT_OF_SHIFT">Theo % lương ca (%)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Mức phạt đi muộn</label>
-                  <input
-                    className="input num"
-                    type="number"
-                    value={rule.latePenaltyValue}
-                    onChange={(e) => setRule({ ...rule, latePenaltyValue: Number(e.target.value) })}
-                  />
-                </div>
-              </div>
-              <button className="btn btn-primary" onClick={saveRules}>
-                Lưu cấu hình mới
+        {mobileMenuOpen && (
+          <div className="lg:hidden bg-white border-b border-[#E2E8F0] px-3 py-2 flex flex-wrap gap-1.5">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setNav(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`px-3 py-2 rounded-lg text-[13px] font-medium flex items-center gap-1.5 ${
+                  nav === item.id ? 'bg-[#F0FDFA] text-[#0F766E] font-semibold' : 'text-[#475569]'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[18px]">{item.icon}</span>
+                {item.label}
               </button>
-            </div>
+            ))}
+          </div>
+        )}
+
+        {toast && (
+          <div className="mx-4 lg:mx-6 mt-4 px-4 py-3 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-[#065F46] text-[14px] font-medium flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px]">check_circle</span>
+            <span>{toast}</span>
+          </div>
+        )}
+
+        <main className="flex-1 p-4 lg:p-6 w-full mx-auto">
+          {nav === 'calendar' && (
+            <CalendarPage
+              sessions={sessions}
+              schools={schools}
+              classes={classes}
+              lessons={lessons}
+              teachers={teachers}
+              onRefresh={loadAll}
+              onNotify={notify}
+            />
+          )}
+          {nav === 'directory' && (
+            <DirectoryPage
+              schools={schools}
+              classes={classes}
+              teachers={teachers}
+              onRefresh={loadAll}
+              onNotify={notify}
+            />
+          )}
+          {nav === 'storage' && <StoragePage schools={schools} />}
+          {nav === 'payroll' && (
+            <PayrollPage
+              teachers={teachers}
+              sessions={sessions}
+              rule={rule}
+              onRuleUpdated={(r) => {
+                setRule(r);
+                notify('Đã lưu quy tắc lương/phạt mới (giữ nguyên snapshot ca cũ).');
+              }}
+            />
           )}
         </main>
       </div>
