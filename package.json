@@ -1,0 +1,14 @@
+{
+  "name": "tfa-robotics-app",
+  "private": true,
+  "packageManager": "pnpm@10.15.0",
+  "scripts": {
+    "dev:api": "pnpm --filter @tfa/api dev",
+    "dev:web": "pnpm --filter @tfa/web dev",
+    "build": "pnpm --filter @tfa/shared build && pnpm --filter @tfa/api build && pnpm --filter @tfa/web build",
+    "typecheck": "pnpm -r typecheck",
+    "db:seed": "pnpm --filter @tfa/api db:seed",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  }
+}
